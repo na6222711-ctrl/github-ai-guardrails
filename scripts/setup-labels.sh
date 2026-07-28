@@ -15,6 +15,7 @@ label "status:blocked"        "B60205" "被卡住,详见issue说明"
 label "agent:claude"          "5319E7" "认领者: Claude Code"
 label "agent:codex"           "5319E7" "认领者: Codex"
 label "agent:cursor"          "5319E7" "认领者: Cursor"
+label "agent:antigravity"     "5319E7" "认领者: Antigravity"
 label "agent:human"           "5319E7" "认领者: 人类"
 
 # --- 任务类型 ---
