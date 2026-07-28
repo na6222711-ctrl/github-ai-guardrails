@@ -1,0 +1,96 @@
+name: 任务（Task）
+description: 交给人类或 AI 编码代理执行的开发任务。验收标准与验证方式必填——写不出验收标准的任务，先想清楚再建。
+title: "[任务] "
+labels:
+  - task
+  - status:ready
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## 填写须知
+        这个模板只有一个目的：**让「完成」有客观定义**。
+        - 「验收标准」每一条都必须能客观回答「是 / 否」，不接受「优化」「完善」「提升体验」这类无法验证的词。
+        - 执行者（尤其 AI 代理）只以本 Issue 的验收标准判断任务是否完成，并在 PR 中逐条对照、附验证证据。
+        - 验收标准之外的工作不属于本任务；做不完的部分必须如实留在未勾选状态，而不是宣称完成。
+
+  - type: textarea
+    id: goal
+    attributes:
+      label: 任务目标与背景
+      description: 一句话说清要达成什么、为什么现在做。
+      placeholder: "例：为 /api/orders 增加分页。当前接口一次性返回全部订单，数据量大时前端超时。"
+    validations:
+      required: true
+
+  - type: textarea
+    id: scope
+    attributes:
+      label: 范围（做什么 / 明确不做什么）
+      description: 「范围外」同样重要——防止执行者自行扩大或悄悄缩小范围。
+      value: |
+        范围内:
+        -
+
+        范围外(本任务明确不做):
+        -
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准（可勾选清单）
+      description: >-
+        每条一个复选框，描述「可观察到的结果」而非「要做的动作」。
+        例：「GET /api/orders?page=2&size=20 返回第 2 页 20 条数据，响应含 total 字段」；
+        「page 越界时返回 200 + 空列表，而非 500」；
+        「pytest tests/test_orders.py 全部通过，新逻辑有对应用例」。
+        完成任务的 PR 必须把这份清单复制到描述中逐条勾选并附证据。
+      value: |
+        - [ ]
+        - [ ]
+        - [ ]
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: dod
+    attributes:
+      label: 完成的定义（Definition of Done）
+      description: >-
+        通用完成标准。创建 Issue 时保持不勾选；执行过程中完成一项勾一项。
+        「任务完成」= 上方验收标准全部满足 + 下方全部勾选。缺一项都不算完成。
+      options:
+        - label: 上方「验收标准」全部满足，且每条在 PR 中附有验证证据（命令 + 输出 / 截图）
+        - label: 新增代码不含 TODO / FIXME / 占位符 / 空实现（CI placeholder-scan 绿色）
+        - label: 相关测试已新增或更新，并全部通过
+        - label: 构建 / lint / 类型检查在本地与 CI 均通过
+        - label: 受影响的文档、配置、示例已同步更新（不适用时在 PR 中说明）
+        - label: PR 描述与实际 diff 一致；没做的部分已如实列入 PR 的「未包含 / 遗留」
+        - label: 进度快照 docs/progress/issue-<N>.md 已更新为最终状态
+
+  - type: textarea
+    id: verification
+    attributes:
+      label: 如何验证
+      description: >-
+        可执行的验证步骤：具体命令 + 预期输出，或手工操作步骤 + 预期现象。
+        标准：评审者（或下一个代理）照着做就能独立判断任务是否完成，不依赖执行者的口头声称。
+      value: |
+        1. 运行:`<命令>`
+           预期:<输出 / 行为>
+        2.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: 上下文与已知信息（选填）
+      description: 相关文件路径、已有约定、已知的坑、依赖的其他 Issue/PR。给执行者省下探索时间。
+      placeholder: |
+        - 入口在 src/api/orders.py,现有过滤逻辑在 build_query()
+        - 依赖 #12 先合并
+    validations:
+      required: false

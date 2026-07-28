@@ -1,0 +1,187 @@
+name: Verify Claims
+
+# 防假完成核心检查：PR 必须关联 Issue、必填区块有实际内容、
+# Ready 状态下必须附真实命令输出证据、自检清单全部勾选。
+# 改 PR 描述（Edit）后本检查自动重跑。
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+      - ready_for_review
+      - converted_to_draft
+      - labeled
+      - unlabeled
+  merge_group:
+
+permissions:
+  pull-requests: write
+
+concurrency:
+  group: verify-claims-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # job 名即 required status check 的 context：verify-claims
+  verify-claims:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检查 PR 声明与证据
+        uses: actions/github-script@v7
+        with:
+          script: |
+            if (context.eventName === 'merge_group') {
+              core.info('merge queue 重跑：PR 级检查已通过。');
+              return;
+            }
+            const pr = context.payload.pull_request;
+            const labels = pr.labels.map((l) => l.name);
+
+            // 维护者豁免标签（仅限确属低风险的琐碎改动）
+            if (labels.includes('exempt:verify-claims')) {
+              core.info('带 exempt:verify-claims 标签，跳过检查。');
+              return;
+            }
+
+            const raw = (pr.body || '').replace(/\r\n/g, '\n');
+            const body = raw.replace(/<!--[\s\S]*?-->/g, '');
+            const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const problems = [];
+
+            // ---- 规则 1：必须关联 Issue（Closes #N）----
+            const linkRe = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+(?:[-\w.]+\/[-\w.]+)?#\d+|\bgithub\.com\/[^\s\/]+\/[^\s\/]+\/issues\/\d+/i;
+            if (!labels.includes('no-linked-issue') && !linkRe.test(body)) {
+              problems.push(
+                'PR 描述缺少 `Closes #<issue 编号>`（或 Fixes/Resolves）。' +
+                '每个 PR 必须关联一个任务 Issue，否则无从对照验收标准。' +
+                '（确属无需 Issue 的琐碎改动，由维护者添加 `no-linked-issue` 标签豁免。）'
+              );
+            }
+
+            // ---- 规则 2：模板标题不得删除 ----
+            const requiredHeadings = [
+              '关联任务', '本 PR 实际完成了什么', '未包含 / 遗留',
+              '改动影响面', '考虑过的替代方案', '边界情况清单', '回滚方式',
+              '实际执行的命令与输出', '未测试/未覆盖范围',
+              '验收标准对照', 'Ready for review 自检清单',
+            ];
+            for (const h of requiredHeadings) {
+              if (!new RegExp('^##\\s+' + esc(h) + '\\s*$', 'm').test(body)) {
+                problems.push('缺少必填区块标题：「## ' + h + '」（请勿删除 PR 模板中的标题）。');
+              }
+            }
+
+            const getSection = (title) => {
+              const parts = body.split(/^##\s+/m);
+              const part = parts.find((p) => p.trimStart().startsWith(title));
+              return part == null ? null : part.slice(part.indexOf('\n') + 1);
+            };
+
+            // ---- Draft 状态：只查关联与模板完整性，内容做完再查 ----
+            if (!pr.draft) {
+
+              // ---- 规则 3：真实命令输出证据 ----
+              const evidence = getSection('实际执行的命令与输出');
+              if (evidence != null) {
+                let fenced = '';
+                const fenceRe = /```[^\n]*\n([\s\S]*?)```/g;
+                let m;
+                while ((m = fenceRe.exec(evidence)) !== null) fenced += m[1];
+                if (fenced.replace(/\s/g, '').length < 80) {
+                  problems.push('「实际执行的命令与输出」代码块为空或过短（< 80 字符）。请原样粘贴命令和输出，而不是概述。');
+                }
+                if (/在此粘贴|待填写|TBD/.test(evidence)) {
+                  problems.push('「实际执行的命令与输出」仍含模板占位文字，尚未填写真实内容。');
+                }
+              }
+
+              // ---- 规则 4：未测试范围必须如实填写（没有就写「无」）----
+              const untested = getSection('未测试/未覆盖范围');
+              if (untested == null || untested.trim().length < 1) {
+                problems.push('「未测试/未覆盖范围」为空。没有未测试项就写「无」。');
+              }
+
+              // ---- 规则 5：思考深度区块不得留空 ----
+              for (const h of ['改动影响面', '考虑过的替代方案', '边界情况清单', '回滚方式']) {
+                const sec = getSection(h);
+                if (sec == null) continue; // 标题缺失已在规则 2 报过
+                const meaningful = sec.replace(/[|\-\s>*:：]/g, ''); // 去掉空表格骨架与列表符号
+                if (meaningful.length < 15) {
+                  problems.push('区块「' + h + '」内容为空或过短。这是防「改 A 弄坏 B」的必填分析。');
+                }
+              }
+
+              // ---- 规则 6：Ready 状态不允许存在未勾选项 ----
+              const unchecked = body.match(/^\s*[-*]\s+\[ \]\s+\S.*$/gm) || [];
+              if (unchecked.length > 0) {
+                problems.push(
+                  'PR 已是 Ready for review，但仍有 ' + unchecked.length + ' 个未勾选项：\n' +
+                  unchecked.slice(0, 10).map((s) => '    ' + s.trim()).join('\n') +
+                  (unchecked.length > 10 ? '\n    …' : '') +
+                  '\n  规则：没做完就保持 Draft（Convert to draft）。只勾真实完成的项；' +
+                  '确实不适用的项，删除该行并在「未包含 / 遗留」写明原因。'
+                );
+              }
+
+              // ---- 规则 7：自检清单必选项不得删除、必须勾选 ----
+              // 注意：以下文字必须与 pull_request_template.md 逐字一致，改一处必须同步另一处
+              const requiredItems = [
+                '我（或我指挥的 AI）实际运行了「实际执行的命令与输出」中列出的全部命令',
+                '「实际执行的命令与输出」的内容为原样粘贴，未经编辑或删减',
+                '关联 Issue 的验收标准全部满足，证据已附在「验收标准对照」',
+                '新增代码无 TODO/FIXME/占位符/空实现（placeholder-scan 绿色）',
+                'PR 描述与实际 diff 一致，未做的工作已列入「未包含 / 遗留」',
+                '已更新 docs/memory/status.md 与 docs/progress/ 进度快照（或已打 memory-updated 标签并说明理由）',
+              ];
+              for (const item of requiredItems) {
+                const re = new RegExp('[-*]\\s+\\[[xX]\\]\\s+' + esc(item));
+                if (!re.test(body)) {
+                  problems.push('必选自检项缺失或未勾选：「' + item + '」（不允许删除或改写清单项）。');
+                }
+              }
+            }
+
+            // ---- 粘性评论 + 检查结论 ----
+            const marker = '<!-- verify-claims-report -->';
+            const { owner, repo } = context.repo;
+            let commentBody;
+            if (problems.length === 0) {
+              commentBody = [
+                marker,
+                '### Verify Claims：通过',
+                '',
+                pr.draft
+                  ? '当前为 Draft：已通过关联与模板完整性检查。转 Ready 时将检查证据与自检清单。'
+                  : '已关联 Issue、证据区块完整、自检清单全部勾选。',
+              ].join('\n');
+            } else {
+              commentBody = [
+                marker,
+                '### Verify Claims：未通过（' + problems.length + ' 项）',
+                '',
+                problems.map((p, i) => (i + 1) + '. ' + p).join('\n\n'),
+                '',
+                '> 修改 PR 描述或状态后，本检查会自动重跑。填写要求见 .github/pull_request_template.md。',
+              ].join('\n');
+            }
+
+            try {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner, repo, issue_number: pr.number, per_page: 100,
+              });
+              const existing = comments.find((c) => c.body && c.body.includes(marker));
+              if (existing) {
+                await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body: commentBody });
+              } else if (problems.length > 0) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body: commentBody });
+              }
+            } catch (e) {
+              core.warning('无法写 PR 评论（fork PR 权限受限？）：' + e.message);
+            }
+
+            if (problems.length > 0) {
+              core.setFailed('Verify Claims 未通过：' + problems.length + ' 项问题，详见 PR 评论。');
+            }

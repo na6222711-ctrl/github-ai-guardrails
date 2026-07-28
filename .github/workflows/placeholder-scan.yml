@@ -1,0 +1,188 @@
+name: 占位符扫描
+
+# 只扫本 PR 新增的行：发现 TODO/FIXME/占位符/空实现即置红 + 逐行标注 + 粘性评论。
+# 误报处理：在该行加 placeholder-ok 标记并说明理由。
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: placeholder-scan-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # job 名即 required status check 的 context：placeholder-scan
+  placeholder-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        if: github.event_name != 'merge_group'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 扫描 PR 新增行
+        if: github.event_name != 'merge_group'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+
+          base = os.environ["BASE_SHA"]
+          head = os.environ["HEAD_SHA"]
+
+          # base...head = 从 merge-base 到 PR head，只看本 PR 引入的改动
+          diff = subprocess.run(
+              ["git", "diff", "--unified=0", "--no-color", base + "..." + head],
+              capture_output=True, text=True, errors="replace", check=True,
+          ).stdout
+
+          # 不扫描的路径：流程文件、进度快照、记忆目录、依赖与产物目录、文档
+          EXCLUDE_PREFIXES = (
+              ".github/", "docs/progress/", "docs/memory/", "vendor/", "node_modules/",
+              "dist/", "build/", "third_party/",
+          )
+          EXCLUDE_SUFFIXES = (".md", ".pyi", ".lock", ".min.js", ".map", ".svg", ".snap")
+          EXCLUDE_FILES = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "go.sum")
+
+          # 行内含此标记 = 人工确认过的误报，跳过该行
+          ALLOW_MARKER = "placeholder-ok"
+
+          PATTERNS = [
+              (re.compile(r"\b(TODO|FIXME|XXX|HACK)\b"), "待办标记 (TODO/FIXME/XXX/HACK)"),
+              (re.compile(r"\bTBD\b", re.I), "TBD 占位"),
+              (re.compile(r"not[ _\-]?implemented", re.I),
+               "未实现标记 (not implemented / NotImplementedError 等)"),
+              (re.compile(r"placeholder|占位符?", re.I), "placeholder 字样"),
+              (re.compile(r"coming\s+soon|敬请期待", re.I), "coming soon 占位文案"),
+              (re.compile(r"^\s*pass\s*#"), "pass + 注释（疑似空实现）"),
+              (re.compile(r"^\s*\.\.\.\s*(#.*)?$"), "仅省略号的空实现 (...)"),
+              (re.compile(r"\b(todo!|unimplemented!)\s*\("), "Rust 占位宏 (todo!/unimplemented!)"),
+          ]
+
+          def is_excluded(path):
+              name = path.rsplit("/", 1)[-1]
+              if name in EXCLUDE_FILES:
+                  return True
+              if path.startswith(EXCLUDE_PREFIXES):
+                  return True
+              for p in EXCLUDE_PREFIXES:
+                  if "/" + p in path:  # 嵌套目录，如 packages/a/node_modules/
+                      return True
+              return path.endswith(EXCLUDE_SUFFIXES)
+
+          findings = []
+          current_file, skip, lineno = None, True, 0
+
+          for raw in diff.splitlines():
+              if raw.startswith("+++ "):
+                  path = raw[4:]
+                  if path.startswith("b/"):
+                      path = path[2:]
+                  if "\t" in path:
+                      path = path.split("\t", 1)[0]
+                  if path == "/dev/null":
+                      current_file, skip = None, True
+                  else:
+                      current_file, skip = path, is_excluded(path)
+                  continue
+              if raw.startswith("@@"):
+                  m = re.match(r"@@ -[0-9,]+ \+([0-9]+)", raw)
+                  lineno = int(m.group(1)) if m else 1
+                  continue
+              if raw.startswith("+") and not raw.startswith("+++"):
+                  text = raw[1:]
+                  if current_file and not skip and ALLOW_MARKER not in text:
+                      for pat, label in PATTERNS:
+                          if pat.search(text):
+                              findings.append({
+                                  "file": current_file,
+                                  "line": lineno,
+                                  "type": label,
+                                  "code": text.strip()[:160],
+                              })
+                              break
+                  lineno += 1
+
+          with open("placeholder-findings.json", "w", encoding="utf-8") as f:
+              json.dump(findings, f, ensure_ascii=False)
+
+          # 在 Files changed 视图中逐行标注
+          for item in findings:
+              print("::error file={file},line={line}::[占位符扫描] {type} -> {code}".format(**item))
+
+          print("扫描完成: 共发现 {} 处未完成标记".format(len(findings)))
+          PY
+
+      - name: 评论 PR 并设置检查结论
+        if: github.event_name != 'merge_group'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const findings = JSON.parse(fs.readFileSync('placeholder-findings.json', 'utf8'));
+            const marker = '<!-- placeholder-scan-report -->';
+            const { owner, repo } = context.repo;
+            const prNumber = context.payload.pull_request.number;
+
+            let body;
+            if (findings.length === 0) {
+              body = [
+                marker,
+                '### 占位符扫描：通过',
+                '',
+                '本 PR 的新增代码中未发现 TODO / FIXME / 占位符 / 空实现。',
+              ].join('\n');
+            } else {
+              const esc = (s) => s.replace(/`/g, "'").replace(/\|/g, '\\|');
+              const rows = findings.slice(0, 50).map((f) =>
+                '| `' + esc(f.file) + '` | ' + f.line + ' | ' + f.type + ' | `' + esc(f.code) + '` |'
+              ).join('\n');
+              body = [
+                marker,
+                '### 占位符扫描：发现 ' + findings.length + ' 处未完成标记',
+                '',
+                '以下新增代码疑似「做到一半」。每一条必须三选一处理：',
+                '1. **实现它**；',
+                '2. **删掉它**（并把这部分工作如实写进 PR 的「未包含 / 遗留」和关联 issue）；',
+                '3. 确认是误报后，在该行加 `placeholder-ok` 标记并说明理由。',
+                '',
+                '| 文件 | 行号 | 类型 | 内容 |',
+                '| --- | ---: | --- | --- |',
+                rows,
+                findings.length > 50
+                  ? '\n（仅显示前 50 条，共 ' + findings.length + ' 条，完整列表见 CI 日志与代码标注）'
+                  : '',
+                '',
+                '> 本检查未清零之前保持红色。不要通过改描述或转 Ready 来「绕过」，清单不会消失。',
+              ].join('\n');
+            }
+
+            try {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner, repo, issue_number: prNumber, per_page: 100,
+              });
+              const existing = comments.find((c) => c.body && c.body.includes(marker));
+              if (existing) {
+                await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+              } else if (findings.length > 0) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: prNumber, body });
+              }
+            } catch (e) {
+              // fork PR 的 GITHUB_TOKEN 只读，评论会失败，但检查仍然置红
+              core.warning('无法写入 PR 评论（fork PR 权限受限？）: ' + e.message);
+            }
+
+            if (findings.length > 0) {
+              core.setFailed('新增代码中发现 ' + findings.length + ' 处 TODO/占位符，详见 PR 评论与文件标注。');
+            }

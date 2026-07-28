@@ -1,0 +1,30 @@
+# CODEOWNERS — 护栏与高风险区强制人类审批
+# 规则自上而下，后匹配覆盖先匹配。owner 必须对仓库有写权限。
+# 把 @na6222711-ctrl 替换为你的用户名（组织仓库可用 @org/team）。
+# 生效前提：团队版 ruleset 的 require_code_owner_review 已开启。
+# 单人仓库无法批准自己的 PR，此文件主要靠「AI 凭证无 Administration/Workflows 权限」兜底。
+
+# ---- 兜底：一切文件由维护者负责 ----
+*                               @na6222711-ctrl
+
+# ---- 护栏本身（防止 AI 修改约束自己的规则）----
+/.github/                       @na6222711-ctrl
+/AGENTS.md                      @na6222711-ctrl
+/CLAUDE.md                      @na6222711-ctrl
+/.cursor/                       @na6222711-ctrl
+/.claude/                       @na6222711-ctrl
+/scripts/                       @na6222711-ctrl
+/docs/adr/                      @na6222711-ctrl
+/docs/design/README.md          @na6222711-ctrl
+
+# ---- 高风险：依赖与锁文件（多代理最高频冲突点）----
+*.lock                          @na6222711-ctrl
+/package.json                   @na6222711-ctrl
+/pyproject.toml                 @na6222711-ctrl
+/go.mod                         @na6222711-ctrl
+Dockerfile                      @na6222711-ctrl
+
+# ---- 高风险：数据迁移与安全敏感代码（按实际项目结构调整）----
+/migrations/                    @na6222711-ctrl
+/src/auth/                      @na6222711-ctrl
+/src/payments/                  @na6222711-ctrl

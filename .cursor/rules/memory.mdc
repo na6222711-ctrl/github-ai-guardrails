@@ -1,0 +1,12 @@
+---
+description: 项目规则入口（转发到根目录 AGENTS.md）
+alwaysApply: true
+---
+
+本项目所有代理规则与记忆协议的唯一事实源是根目录的 `AGENTS.md`。
+
+- 若当前 Cursor 版本尚未自动加载根目录 AGENTS.md，开始任何任务前先完整阅读 `AGENTS.md`。
+- 随后按其 §0「每次会话开始必读」，依次读取 `docs/memory/status.md`（通读）、
+  `docs/memory/lessons.md`（顶部铁律速查）、`docs/memory/decisions.md`（索引表）。
+- 会话结束前，执行 AGENTS.md §6「会话交接」。
+- 禁止把 AGENTS.md 的内容复制进本文件或其他规则文件。

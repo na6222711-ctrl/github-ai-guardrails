@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+# 同一分支只保留最新一次运行；main 与 merge queue 的运行绝不取消
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      has_node: ${{ steps.check.outputs.has_node }}
+      has_python: ${{ steps.check.outputs.has_python }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: check
+        run: |
+          if [ -f package.json ]; then
+            echo "has_node=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_node=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -f pyproject.toml ] || [ -f requirements.txt ] || [ -f setup.py ]; then
+            echo "has_python=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_python=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  node:
+    needs: detect
+    if: needs.detect.outputs.has_node == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - name: 安装依赖（锁文件严格模式）
+        run: npm ci
+      - name: Lint（脚本缺失即失败，禁止静默跳过）
+        run: |
+          if ! node -e "const s=require('./package.json').scripts||{};process.exit(s.lint?0:1)"; then
+            echo "::error::package.json 缺少 lint 脚本。'没有 lint' 不等于 '通过 lint'。"
+            exit 1
+          fi
+          npm run lint
+      - name: Build（如有 build 脚本）
+        run: npm run build --if-present
+      - name: Test + 覆盖率（脚本缺失即失败）
+        run: |
+          if ! node -e "const s=require('./package.json').scripts||{};process.exit(s.test&&!/no test specified/.test(s.test)?0:1)"; then
+            echo "::error::package.json 缺少真实的 test 脚本。"
+            exit 1
+          fi
+          npm test
+        # 覆盖率阈值配置在测试框架内（vitest/jest 的 coverage thresholds），
+        # 这样 npm test 不达标即红灯，AI 无法绕过
+
+  python:
+    needs: detect
+    if: needs.detect.outputs.has_python == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f pyproject.toml ]; then pip install -e ".[dev]" 2>/dev/null || pip install -e .; fi
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; fi
+          pip install ruff pytest pytest-cov
+      - name: Lint (ruff)
+        run: ruff check .
+      - name: Test + 覆盖率（低于 70% 即失败）
+        run: pytest --cov --cov-report=term-missing --cov-fail-under=70
+
+  # ---- 唯一登记为 required status check 的门禁 job：ci-passed ----
+  # 语言 job 增删不需要改 ruleset
+  ci-passed:
+    if: always()
+    needs: [detect, node, python]
+    runs-on: ubuntu-latest
+    steps:
+      - name: 汇总所有前置 job 结果
+        env:
+          NEEDS_JSON: ${{ toJson(needs) }}
+        run: |
+          echo "$NEEDS_JSON"
+          if echo "$NEEDS_JSON" | grep -Eq '"result": *"(failure|cancelled)"'; then
+            echo "::error::存在失败或被取消的 CI job，不允许合并。"
+            exit 1
+          fi
+          if ! echo "$NEEDS_JSON" | grep -Eq '"result": *"success"'; then
+            echo "::error::没有任何语言链成功运行（仓库未被识别为 Node/Python？请在 ci.yml 增加对应 job）。"
+            exit 1
+          fi
+          echo "全部 CI 通过。"

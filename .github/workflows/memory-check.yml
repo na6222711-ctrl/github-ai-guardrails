@@ -1,0 +1,113 @@
+name: memory-check
+
+# 记忆维护检查：改了代码但没更新 docs/memory/status.md（且没打 memory-updated 标签）
+# 则检查失败并留粘性评论。纯文档/配置类 PR 自动豁免。
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
+  merge_group:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: memory-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # job 名即 required status check 的 context：memory-check
+  memory-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检查项目记忆是否更新
+        if: github.event_name != 'merge_group'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            // ======== 可配置项 ========
+            const STATUS_FILE = 'docs/memory/status.md';   // 要求更新的记忆快照文件
+            const MEMORY_DIR  = 'docs/memory/';            // 记忆目录
+            const PASS_LABEL  = 'memory-updated';          // 打了该标签则豁免检查
+            // 只改动这些路径的 PR 自动豁免（纯文档 / 配置改动不强制更新快照）
+            const EXEMPT_PREFIXES = ['docs/', '.github/', '.cursor/', 'AGENTS.md', 'CLAUDE.md', 'README.md', 'scripts/'];
+            const BLOCKING = true;                         // false = 只提醒评论，不让检查失败
+            // ==========================
+
+            const MARKER = '<!-- memory-check-sticky-comment -->';
+            const pr = context.payload.pull_request;
+            const repo = { owner: context.repo.owner, repo: context.repo.repo };
+
+            // 1. 取 PR 全部改动文件（分页，超过 100 个文件也能取全）
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              ...repo,
+              pull_number: pr.number,
+              per_page: 100,
+            });
+            const changed = files.map((f) => f.filename);
+
+            // 2. 判定
+            const statusUpdated = changed.includes(STATUS_FILE);
+            const memoryTouched = changed.filter((f) => f.startsWith(MEMORY_DIR));
+            const hasLabel = pr.labels.some((l) => l.name === PASS_LABEL);
+            const exemptOnly = changed.length > 0 &&
+              changed.every((f) => EXEMPT_PREFIXES.some((p) => f === p || f.startsWith(p)));
+            const ok = statusUpdated || hasLabel || exemptOnly;
+
+            // 3. 组装 sticky 评论内容
+            const lines = [MARKER];
+            if (ok) {
+              const reason = statusUpdated
+                ? '本 PR 更新了 `' + STATUS_FILE + '`'
+                : hasLabel
+                  ? '本 PR 带有 `' + PASS_LABEL + '` 标签（已确认无需更新记忆）'
+                  : '本 PR 只改动文档 / 配置等豁免路径';
+              lines.push('### 记忆维护检查：通过', '', reason + '。');
+              if (memoryTouched.length) {
+                lines.push('', '本次更新的记忆文件：' + memoryTouched.map((f) => '`' + f + '`').join('、'));
+              }
+            } else {
+              lines.push(
+                '### 记忆维护检查：未通过',
+                '',
+                '本 PR 修改了代码，但没有更新项目记忆快照 `' + STATUS_FILE + '`。',
+                '',
+                '为了让下一个 AI 会话（以及队友）能接上进度，合并前请任选其一：',
+                '',
+                '1. 更新 `' + STATUS_FILE + '`：刷新「最后更新 / 进行中 / 刚完成 / 下一步建议」；',
+                '   并顺手检查是否有新教训该写入 `docs/memory/lessons.md`、',
+                '   新决定该写入 `docs/memory/decisions.md`；',
+                '2. 确认本 PR 不影响项目状态（如纯重构、依赖升级），给 PR 打 `' + PASS_LABEL + '` 标签，',
+                '   并在 PR 描述中说明理由。',
+                '',
+                '记忆维护规范见根目录 `AGENTS.md` §6「会话交接」。',
+              );
+            }
+            const body = lines.join('\n');
+
+            // 4. 创建或更新 sticky 评论（fork PR 的只读 token 写不了评论时降级为日志）
+            try {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                ...repo,
+                issue_number: pr.number,
+                per_page: 100,
+              });
+              const existing = comments.find((c) => c.body && c.body.includes(MARKER));
+              if (existing) {
+                await github.rest.issues.updateComment({ ...repo, comment_id: existing.id, body });
+              } else if (!ok) {
+                await github.rest.issues.createComment({ ...repo, issue_number: pr.number, body });
+              }
+            } catch (e) {
+              core.warning('无法写 PR 评论（fork PR 的只读 token 会导致此情况）: ' + e.message);
+            }
+
+            // 5. 输出结果
+            if (ok) {
+              core.info('memory-check 通过');
+            } else if (BLOCKING) {
+              core.setFailed('未更新 ' + STATUS_FILE + '，也没有 ' + PASS_LABEL + ' 标签。详见 PR 评论。');
+            } else {
+              core.warning('未更新 ' + STATUS_FILE + '（提醒模式，不阻塞合并）。');
+            }
