@@ -59,7 +59,7 @@ Claude Code 通过根目录 CLAUDE.md 首行的 @AGENTS.md 导入本文件。
 
 ## 3. 多代理协作规则
 
-你的代理标识 = 产品名小写（claude / codex / cursor）。commit message 末尾加 `Agent: <标识>`。
+你的代理标识 = 产品名小写（claude / codex / cursor / antigravity）。commit message 末尾加 `Agent: <标识>`。
 
 **开工前（顺序执行，缺一不可）：**
 
