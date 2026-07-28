@@ -40,3 +40,19 @@ Antigravity 原生读取根目录 `AGENTS.md`（本仓库全部代理规则与�
 
 - 无论 Planning 还是 Fast 模式，AGENTS.md §2 的改动判级与「先理解，再计划，后编码」照常适用；
   Fast 模式不是跳过方案批准或压缩边界情况分析的理由。
+
+## 技能强制触发映射（.agents/skills/，来源见其 README.md）
+
+以下时机必须调用对应技能，「情况不适用」需在进度快照中写明理由：
+
+| 时机 | 必须调用 |
+|---|---|
+| 打算宣称「完成 / 修好 / 通过」之前 | `verification-before-completion`（或直接执行 `/verify-done` 工作流） |
+| 实现任何功能或修复之前 | `test-driven-development`（先写测试，看它失败） |
+| 接到新功能 / 行为变更类任务 | `brainstorming`（设计未获批准前禁止写实现，HARD-GATE） |
+| 有规格、准备动工之前 | `writing-plans` → `executing-plans`（或直接执行 `/deep-plan` 工作流） |
+| 调试任何缺陷 | `systematic-debugging`（先找根因，禁止改到不报错就算修好） |
+| 实现完成、准备收尾整合 | `finishing-a-development-branch` + `/verify-done` |
+
+- 工作流调用：聊天框输入 `/verify-done`、`/deep-plan`（定义在 `.agents/workflows/`）。
+- 技能与 CI 的关系：技能是事前行为约束，CI 四检查是事后机器拦截；跳过技能不会让 CI 变松。
